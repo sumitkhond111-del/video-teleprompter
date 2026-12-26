@@ -99,18 +99,92 @@ function turnOff() {
 
 const filming = () => !!stream?.getVideoTracks().length;
 
-// shortcut: the recording is held in memory until you stop; write it to disk in pieces if long takes crash phones
+const CHUNK_DB = "teleprompter-recordings", CHUNK_STORE = "chunks";
+
+function openChunkStore() {
+    if (!window.indexedDB) return Promise.resolve(null);
+    return new Promise(resolve => {
+        try {
+            const req = indexedDB.open(CHUNK_DB, 1);
+            req.onupgradeneeded = () => {
+                if (!req.result.objectStoreNames.contains(CHUNK_STORE)) {
+                    req.result.createObjectStore(CHUNK_STORE, { keyPath: ["takeId", "seq"] });
+                }
+            };
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => resolve(null);
+        } catch {
+            resolve(null);
+        }
+    });
+}
+
+function putChunk(db, takeId, seq, data) {
+    return new Promise((resolve, reject) => {
+        const tx = db.transaction(CHUNK_STORE, "readwrite");
+        tx.objectStore(CHUNK_STORE).put({ takeId, seq, data });
+        tx.oncomplete = resolve;
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+    });
+}
+
+function takeChunks(db, takeId) {
+    return new Promise((resolve, reject) => {
+        const tx = db.transaction(CHUNK_STORE, "readwrite");
+        const store = tx.objectStore(CHUNK_STORE);
+        const range = IDBKeyRange.bound([takeId, 0], [takeId, Infinity]);
+        const getReq = store.getAll(range);
+        store.delete(range);
+        tx.oncomplete = () => resolve(getReq.result.map(item => item.data));
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+    });
+}
+
+// Store each chunk in IndexedDB as it arrives so long takes do not fill JS memory; fall back to memory if unavailable.
 function beginRecording() {
     waiting = false;
     const type = formatSelect.value;
     const parts = [];
+    const takeId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const dbReady = openChunkStore();
+    let seq = 0, firstType = "", useMemory = false;
+    let pending = Promise.resolve();
     let seconds = 0;
+
+    const queueChunk = chunk => {
+        if (!firstType && chunk.type) firstType = chunk.type;
+        if (useMemory) { parts.push(chunk); return; }
+        const id = seq++;
+        pending = pending.then(async () => {
+            const db = await dbReady;
+            if (!db || useMemory) { useMemory = true; parts.push(chunk); return; }
+            await putChunk(db, takeId, id, chunk);
+        }).catch(() => {
+            useMemory = true;
+            parts.push(chunk);
+        });
+    };
+
     try {
         recorder = new MediaRecorder(stream, type ? { mimeType: type } : {});
-        recorder.ondataavailable = e => { if (e.data.size) parts.push(e.data); };
-        recorder.onstop = () => save(new Blob(parts, { type: recorder?.mimeType || parts[0]?.type || type }));
+        const mimeType = recorder.mimeType || type;
+        recorder.ondataavailable = e => { if (e.data.size) queueChunk(e.data); };
+        recorder.onstop = async () => {
+            await pending;
+            const db = await dbReady;
+            let saved = [];
+            if (db && seq > 0) {
+                try { saved = await takeChunks(db, takeId); } catch {}
+                db.close();
+            }
+            const all = saved.concat(parts);
+            save(new Blob(all, { type: mimeType || firstType || all[0]?.type || type }));
+        };
         recorder.start(1000);
     } catch (error) {
+        dbReady.then(db => db?.close());
         recorder = null;
         setButton(recordButton, "record", "Record");
         return toast(`Could not record: ${error.message}`);

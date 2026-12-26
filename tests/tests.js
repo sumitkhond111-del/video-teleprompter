@@ -145,6 +145,18 @@ addEventListener("load", () => setTimeout(async () => {
         ok("microphone switches the camera off", stream.getVideoTracks().length === 0 && cameraButton.textContent === "Camera" && !document.body.classList.contains("filming"));
         turnOff(); ok("microphone stops", !stream && recordButton.hidden && micButton.textContent === "Microphone");
 
+        const db = await openChunkStore();
+        let leftInDb = -1;
+        if (db) {
+            leftInDb = await new Promise(resolve => {
+                const req = db.transaction(CHUNK_STORE, "readonly").objectStore(CHUNK_STORE).count();
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = () => resolve(-1);
+            });
+            db.close();
+        }
+        ok("chunk store is cleaned up after saving", !db || leftInDb === 0);
+
         let threw = false;
         try { applyConfig("{}"); } catch { threw = true; }
         ok("rejects a file without a script", threw);
@@ -155,6 +167,15 @@ addEventListener("load", () => setTimeout(async () => {
         ok("rejects unsupported file types", !$("toast").hidden && $("toast-text").textContent.includes("use a .txt, .md or .json file"));
 
         const stub = (object, name, value) => Object.defineProperty(object, name, { value, configurable: true, writable: true });
+
+        const realIDB = window.indexedDB;
+        stub(window, "indexedDB", null);
+        await cameraOn(); saveLink.removeAttribute("href");
+        restart(); record(); await sleep(4500);
+        record(); await sleep(1500);
+        ok("falls back to memory when IndexedDB is unavailable", !recorder && saveLink.href.startsWith("blob:"));
+        turnOff();
+        stub(window, "indexedDB", realIDB);
         const links = [...document.querySelectorAll("[data-network]")];
         $("share-button").click();
         ok("share opens the share panel", $("share").open);

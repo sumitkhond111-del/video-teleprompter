@@ -292,6 +292,20 @@ addEventListener("load", () => setTimeout(async () => {
         let emptyThrew = false;
         try { useText(""); } catch { emptyThrew = true; }
         ok("rejects empty script without showing WPM", emptyThrew && $("wpm").textContent === "");
+
+        const bodyFont = getComputedStyle(document.body).fontFamily;
+        ok("font list keeps Atkinson Hyperlegible first and adds Noto Sans Bengali",
+            bodyFont.indexOf("Atkinson Hyperlegible") < bodyFont.indexOf("Noto Sans Bengali")
+            && bodyFont.includes("Atkinson Hyperlegible"));
+        const banglaFont = await document.fonts.load('700 48px "Noto Sans Bengali"', "নমস্কার");
+        ok("Bangla font loads locally", banglaFont.length > 0 && banglaFont.every(f => f.status === "loaded"));
+        useText("নমস্কার ও স্বাগতম!\n\nএটি একটি নমুনা স্ক্রিপ্ট।");
+        setFont(20);
+        const banglaSmall = speech.getBoundingClientRect().height;
+        setFont(100);
+        const banglaLarge = speech.getBoundingClientRect().height;
+        ok("Bangla text renders at all text sizes", banglaSmall > 0 && banglaLarge > banglaSmall);
+        setFont(48);
     } catch (error) {
         ok("no crash: " + error.message, false);
     }
